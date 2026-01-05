@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="tr">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<title>Mayın Tarlası</title>
+		<script src="https://cdn.tailwindcss.com"></script>
+	</head>
+	<body class="bg-gray-100 min-h-screen flex flex-col items-center py-8">
+		<div class="w-full max-w-4xl px-4">
+			<header class="flex items-center justify-between mb-6">
+				<h1 class="text-2xl font-bold">Mayın Tarlası</h1>
+				<div class="flex gap-4 items-center">
+					<div class="bg-white shadow rounded px-4 py-2">
+						<span class="text-sm text-gray-500">Süre</span>
+						<div id="timer" class="text-lg font-mono">00:00</div>
+					</div>
+					<div class="bg-white shadow rounded px-4 py-2">
+						<span class="text-sm text-gray-500">Mayın</span>
+						<div id="mines-left" class="text-lg font-mono">0</div>
+					</div>
+					<button id="resetBtn" class="px-3 py-2 bg-blue-600 text-white rounded">Yeni Oyun</button>
+				</div>
+			</header>
+
+			<main class="flex flex-col md:flex-row gap-6">
+				<section class="bg-white p-4 rounded shadow flex-1">
+					<div id="board" class="grid gap-1 mx-auto" style="width: 360px; height:360px;"></div>
+				</section>
+
+				<aside class="w-full md:w-80 bg-white p-4 rounded shadow">
+					<h2 class="font-semibold mb-2">En İyi Skorlar</h2>
+					<table class="w-full text-sm" id="leaderboard-table">
+						<thead>
+							<tr class="text-left text-gray-500"><th>İsim</th><th>Süre (s)</th><th>Tarih</th></tr>
+						</thead>
+						<tbody></tbody>
+					</table>
+				</aside>
+			</main>
+		</div>
+
+		<!-- Modal -->
+		<div id="modal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center">
+			<div class="bg-white rounded p-6 w-96">
+				<h3 id="modal-title" class="text-lg font-semibold mb-2">Oyun Bitti</h3>
+				<p id="modal-message" class="text-sm text-gray-600 mb-4"></p>
+				<div id="win-form" class="mb-4 hidden">
+					<label class="block text-sm text-gray-700 mb-1">İsminiz</label>
+					<input id="player-name" class="w-full border rounded px-2 py-1" placeholder="İsim" maxlength="30" />
+				</div>
+				<div class="flex justify-end gap-2">
+					<button id="closeModal" class="px-3 py-2 rounded border">Kapat</button>
+					<button id="submitScore" class="px-3 py-2 bg-green-600 text-white rounded hidden">Skoru Kaydet</button>
+				</div>
+			</div>
+		</div>
+
+		<script>
+			// Config
+			const ROWS = 10, COLS = 10, MINES = 15;
+
+			// State
+			let board = []; // {mine, revealed, flagged, adj}
+			let revealedCount = 0;
+			let flagsLeft = MINES;
+			let timerInterval = null;
+			let startTime = null;
+			let gameOver = false;
+
+			const boardEl = document.getElementById('board');
+			const timerEl = document.getElementById('timer');
+			const minesLeftEl = document.getElementById('mines-left');
+			const resetBtn = document.getElementById('resetBtn');
+			const modal = document.getElementById('modal');
+			const modalTitle = document.getElementById('modal-title');
+			const modalMsg = document.getElementById('modal-message');
+			const winForm = document.getElementById('win-form');
+			const playerName = document.getElementById('player-name');
+			const submitScoreBtn = document.getElementById('submitScore');
+			const closeModalBtn = document.getElementById('closeModal');
+
+			function createBoard() {
+				board = Array.from({length: ROWS}, () => Array.from({length: COLS}, () => ({mine:false, revealed:false, flagged:false, adj:0})));
+			}
+
+			function placeMines(excludeR, excludeC) {
+				// avoid placing mine on first clicked cell for better UX
+				let placed = 0;
+				while (placed < MINES) {
+					const r = Math.floor(Math.random()*ROWS);
+					const c = Math.floor(Math.random()*COLS);
+					if ((r===excludeR && c===excludeC) || board[r][c].mine) continue;
+					board[r][c].mine = true;
+					placed++;
+				}
+				// compute adj counts
+				for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++) {
+					board[r][c].adj = countAdj(r,c);
+				}
+			}
+
+			function countAdj(r,c){
+				let cnt=0;
+				for (let dr=-1;dr<=1;dr++) for (let dc=-1;dc<=1;dc++){
+					if (dr===0 && dc===0) continue;
+					const nr=r+dr, nc=c+dc;
+					if (nr>=0 && nr<ROWS && nc>=0 && nc<COLS && board[nr][nc].mine) cnt++;
+				}
+				return cnt;
+			}
+
+			function buildGrid(){
+				boardEl.style.gridTemplateColumns = `repeat(${COLS}, 1fr)`;
+				boardEl.innerHTML = '';
+				for (let r=0;r<ROWS;r++){
+					for (let c=0;c<COLS;c++){
+						const btn = document.createElement('button');
+						btn.className = 'w-full h-full bg-gray-200 flex items-center justify-center text-sm font-semibold select-none';
+						btn.style.aspectRatio = '1 / 1';
+						btn.dataset.r = r; btn.dataset.c = c;
+						btn.addEventListener('click', onCellClick);
+						btn.addEventListener('contextmenu', onCellRightClick);
+						boardEl.appendChild(btn);
+					}
+				}
+			}
+
+			function onCellClick(e){
+				if (gameOver) return;
+				const r = parseInt(this.dataset.r), c = parseInt(this.dataset.c);
+				if (!startTime){
+					// Start timer and place mines ensuring first click isn't a mine
+					startTimer();
+					placeMines(r,c);
+				}
+				reveal(r,c);
+			}
+
+			function onCellRightClick(e){
+				e.preventDefault();
+				if (gameOver) return;
+				const r = parseInt(this.dataset.r), c = parseInt(this.dataset.c);
+				toggleFlag(r,c);
+			}
+
+			function reveal(r,c){
+				const cell = board[r][c];
+				const btn = getButton(r,c);
+				if (cell.revealed || cell.flagged) return;
+				cell.revealed = true;
+				revealedCount++;
+				btn.classList.remove('bg-gray-200');
+				btn.classList.add('bg-white');
+				if (cell.mine){
+					btn.textContent = '💣';
+					btn.classList.add('text-red-600');
+					endGame(false);
+					return;
+				}
+				if (cell.adj>0){
+					btn.textContent = cell.adj;
+					btn.classList.add('text-blue-600');
+				} else {
+					// reveal neighbors
+					for (let dr=-1;dr<=1;dr++) for (let dc=-1;dc<=1;dc++){
+						const nr=r+dr, nc=c+dc;
+						if (nr>=0 && nr<ROWS && nc>=0 && nc<COLS) reveal(nr,nc);
+					}
+				}
+				checkWin();
+			}
+
+			function toggleFlag(r,c){
+				const cell = board[r][c];
+				const btn = getButton(r,c);
+				if (cell.revealed) return;
+				cell.flagged = !cell.flagged;
+				if (cell.flagged){
+					btn.textContent = '🚩';
+					flagsLeft--;
+				} else {
+					btn.textContent = '';
+					flagsLeft++;
+				}
+				minesLeftEl.textContent = flagsLeft;
+			}
+
+			function getButton(r,c){
+				return boardEl.querySelector(`button[data-r='${r}'][data-c='${c}']`);
+			}
+
+			function endGame(won){
+				gameOver = true;
+				stopTimer();
+				// reveal all mines
+				for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++){
+					const cell=board[r][c];
+					const btn=getButton(r,c);
+					if (cell.mine){
+						btn.textContent = '💣';
+						btn.classList.add('bg-red-100');
+					}
+					btn.disabled = true;
+				}
+				showModal(won);
+			}
+
+			function checkWin(){
+				if (revealedCount === ROWS*COLS - MINES){
+					endGame(true);
+				}
+			}
+
+			function startTimer(){
+				startTime = Date.now();
+				timerInterval = setInterval(()=>{
+					const sec = Math.floor((Date.now()-startTime)/1000);
+					timerEl.textContent = formatTime(sec);
+				}, 250);
+			}
+
+			function stopTimer(){
+				if (timerInterval) clearInterval(timerInterval);
+				timerInterval = null;
+			}
+
+			function formatTime(s){
+				const mm = String(Math.floor(s/60)).padStart(2,'0');
+				const ss = String(s%60).padStart(2,'0');
+				return `${mm}:${ss}`;
+			}
+
+			function showModal(won){
+				modal.classList.remove('hidden');
+				modal.classList.add('flex');
+				modalTitle.textContent = won ? 'Tebrikler! Kazandınız' : 'Üzgünüm, kaybettiniz';
+				modalMsg.textContent = won ? 'Skorunuzu kaydetmek isterseniz isminizi girin.' : 'Tekrar denemek ister misiniz?';
+				if (won){
+					winForm.classList.remove('hidden');
+					submitScoreBtn.classList.remove('hidden');
+				} else {
+					winForm.classList.add('hidden');
+					submitScoreBtn.classList.add('hidden');
+				}
+			}
+
+			function hideModal(){
+				modal.classList.add('hidden');
+				modal.classList.remove('flex');
+			}
+
+			closeModalBtn.addEventListener('click', ()=>{
+				hideModal();
+			});
+
+			submitScoreBtn.addEventListener('click', async ()=>{
+				const name = playerName.value.trim() || 'Anonim';
+				const elapsed = Math.floor((Date.now()-startTime)/1000);
+				try{
+					const res = await fetch('/save-score', {
+						method:'POST', headers:{'Content-Type':'application/json'},
+						body: JSON.stringify({username:name, time: elapsed})
+					});
+					if (res.ok){
+						await loadLeaderboard();
+						hideModal();
+					} else {
+						alert('Skor kaydedilemedi');
+					}
+				}catch(e){
+					console.error(e); alert('Ağ hatası');
+				}
+			});
+
+			resetBtn.addEventListener('click', ()=>{
+				initGame();
+			});
+
+			async function loadLeaderboard(){
+				try{
+					const res = await fetch('/leaderboard');
+					if (!res.ok) return;
+					const data = await res.json();
+					const tbody = document.querySelector('#leaderboard-table tbody');
+					tbody.innerHTML = '';
+					data.forEach(row=>{
+						const tr = document.createElement('tr');
+						tr.className = 'border-t';
+						tr.innerHTML = `<td class="py-1">${escapeHtml(row.username)}</td><td class="py-1">${row.time}</td><td class="py-1 text-xs text-gray-500">${new Date(row.date).toLocaleString()}</td>`;
+						tbody.appendChild(tr);
+					});
+				}catch(e){console.error(e)}
+			}
+
+			function escapeHtml(s){
+				return String(s).replace(/[&<>"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;" })[c]);
+			}
+
+			function initGame(){
+				createBoard();
+				buildGrid();
+				revealedCount = 0;
+				flagsLeft = MINES;
+				minesLeftEl.textContent = flagsLeft;
+				timerEl.textContent = '00:00';
+				stopTimer();
+				startTime = null;
+				gameOver = false;
+				// enable buttons
+				boardEl.querySelectorAll('button').forEach(b=>{ b.disabled=false; b.textContent=''; b.className='w-full h-full bg-gray-200 flex items-center justify-center text-sm font-semibold select-none'; });
+			}
+
+			// init
+			initGame();
+			loadLeaderboard();
+
+			// prevent context menu on board
+			boardEl.addEventListener('contextmenu', e=>e.preventDefault());
+		</script>
+	</body>
+</html>
